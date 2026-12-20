@@ -8,11 +8,11 @@
 // The model may have fixed the findings, or explained why one doesn't apply.
 
 import { existsSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 import { runHook } from './lib/hook-io.mjs';
 import { agentTranscripts, fileEdits, isHumanPrompt, readEntries, toolCalls, userTexts } from './lib/transcript.mjs';
-import { findRojoProject } from './lib/rojo.mjs';
-import { filesInRoot, findTool, runChecks } from './lib/verify.mjs';
+import { findRojoProject, forwardSlashes } from './lib/rojo.mjs';
+import { filesByRoot, findTool, runChecks } from './lib/verify.mjs';
 
 // Starts every block reason, so a later stop can see this gate already blocked once.
 const BLOCK_HEADING = 'Luau checks before this turn ends:';
@@ -45,6 +45,27 @@ function editedFiles(transcriptPath, entries) {
   return [...fileEdits(toolCalls(entries)), ...fileEdits(subagentCalls)].map((edit) => edit.file);
 }
 
+// Runs the checks once per root. With more than one root, each finding and each note that not
+// every root gave names its root's folder, since the tools print paths relative to it.
+function checkGroups(root, groups, tools) {
+  const results = groups.map((group) => ({ root: group.root, ...runChecks({ root: group.root, files: group.files, tools }) }));
+  if (results.length === 1) {
+    return results[0];
+  }
+  const label = (groupRoot) => ` (in ${forwardSlashes(relative(root, groupRoot)) || '.'})`;
+  const everyRoot = (note) => results.every((result) => result.notes.includes(note));
+  const notes = new Set();
+  for (const result of results) {
+    for (const note of result.notes) {
+      notes.add(everyRoot(note) ? note : `${note}${label(result.root)}`);
+    }
+  }
+  return {
+    findings: results.flatMap((result) => result.findings.map((finding) => ({ ...finding, tool: `${finding.tool}${label(result.root)}` }))),
+    notes: [...notes],
+  };
+}
+
 function noteMessage(notes) {
   return notes.length > 0 ? `roblox-dev verify-gate:\n${notes.map((note) => `- ${note}`).join('\n')}` : undefined;
 }
@@ -65,13 +86,13 @@ runHook((input) => {
   if (root === undefined) {
     return undefined;
   }
-  const files = filesInRoot(root, editedFiles(transcriptPath, entries));
-  if (files.length === 0) {
+  const groups = filesByRoot(root, editedFiles(transcriptPath, entries));
+  if (groups.length === 0) {
     return undefined;
   }
 
   const tools = Object.fromEntries(TOOLS.map((name) => [name, findTool(name)]));
-  const { findings, notes } = runChecks({ root, files, tools });
+  const { findings, notes } = checkGroups(root, groups, tools);
   if (findings.length === 0) {
     const message = noteMessage(notes);
     return message ? { systemMessage: message } : undefined;

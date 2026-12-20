@@ -9,9 +9,9 @@
 // lookup ignores relative PATH entries, so a repo can't plant its own `stylua` and have it run.
 
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, readdirSync, readFileSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, isAbsolute, join, relative, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { forwardSlashes, isInInstalledPackages, isLuauFile } from './rojo.mjs';
 
 export const TOOL_TIMEOUT_MS = 45000;
@@ -96,6 +96,42 @@ export function filesInRoot(root, files) {
     kept.add(path.startsWith('-') ? `./${path}` : path);
   }
   return [...kept].sort();
+}
+
+// The nearest folder holding `.git` between the file and root, root excluded: a git worktree
+// such as `.claude/worktrees/<name>`, or another repo, kept inside the project. relative()
+// does the comparing, since Windows paths may differ in case.
+function nestedCheckout(root, file) {
+  let dir = dirname(resolve(root, file));
+  for (;;) {
+    const rel = relative(root, dir);
+    if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
+      return undefined;
+    }
+    if (existsSync(join(dir, '.git'))) {
+      return dir;
+    }
+    dir = dirname(dir);
+  }
+}
+
+// The files as filesInRoot keeps them, grouped by the root each one is checked in: a file in a
+// nested checkout under root goes with that checkout, whose sourcemap and configs map it, and the
+// rest go with root itself. A worktree's files checked against the main checkout's sourcemap
+// would read every require as unknown.
+export function filesByRoot(root, files) {
+  const base = resolve(root);
+  const groups = new Map();
+  for (const file of files) {
+    if (typeof file !== 'string') {
+      continue;
+    }
+    const groupRoot = nestedCheckout(base, file) ?? base;
+    groups.set(groupRoot, [...(groups.get(groupRoot) ?? []), file]);
+  }
+  return [...groups]
+    .map(([groupRoot, groupFiles]) => ({ root: groupRoot, files: filesInRoot(groupRoot, groupFiles) }))
+    .filter((group) => group.files.length > 0);
 }
 
 // A JSON file that may hold comments and trailing commas, as VS Code settings files often do.

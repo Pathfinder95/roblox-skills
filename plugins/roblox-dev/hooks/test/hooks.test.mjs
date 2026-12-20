@@ -113,6 +113,25 @@ writeFileSync(join(WORKSPACE, 'pesde.toml'), 'name = "x/shared"\nworkspace_membe
 const PACKAGE_FILE = join(WORKSPACE, 'packages', 'signal', 'src', 'init.luau');
 const ELSEWHERE = join(DIR, 'elsewhere', 'a.luau');
 
+// A multi-place repo with a git worktree of itself under .claude/worktrees, as a session working
+// from the main checkout sees it.
+const CHECKOUT = join(DIR, 'checkout');
+const checkoutFile = (relativePath, text = '') => {
+  const path = join(CHECKOUT, ...relativePath.split('/'));
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+  return path;
+};
+const PLACE_PROJECT = JSON.stringify({ name: 'main', tree: { $className: 'DataModel', ServerScriptService: { $path: 'src' } } });
+mkdirSync(join(CHECKOUT, '.git'), { recursive: true });
+checkoutFile('places/main/default.project.json', PLACE_PROJECT);
+const CHECKOUT_FILE = checkoutFile('places/main/src/Shop.luau', 'return {}\n');
+const WORKTREE = join(CHECKOUT, '.claude', 'worktrees', 'day');
+checkoutFile('.claude/worktrees/day/.git', 'gitdir: ../../../.git/worktrees/day\n');
+checkoutFile('.claude/worktrees/day/places/main/default.project.json', PLACE_PROJECT);
+const WORKTREE_FILE = checkoutFile('.claude/worktrees/day/places/main/src/Cart.luau', 'return {}\n');
+const WORKTREE_PACKAGE = checkoutFile('.claude/worktrees/day/roblox_packages/.pesde/acme+signal/0.1.0/signal/src/init.luau', 'return {}\n');
+
 const editFile = (filePath, extra = {}) => ({ file_path: filePath, old_string: 'return {}', new_string: 'return { A = 1 }', ...extra });
 
 function gate(path, toolName, toolInput, extra = {}) {
@@ -480,6 +499,17 @@ describe('verify-gate checks (lib)', async () => {
     rmSync(dash);
   });
 
+  test('groups files in a nested checkout under its own root', () => {
+    assert.deepEqual(verify.filesByRoot(CHECKOUT, [CHECKOUT_FILE, WORKTREE_FILE, WORKTREE_PACKAGE, ELSEWHERE]), [
+      { root: CHECKOUT, files: ['places/main/src/Shop.luau'] },
+      { root: WORKTREE, files: ['places/main/src/Cart.luau'] },
+    ]);
+    assert.deepEqual(verify.filesByRoot(WORKTREE, [WORKTREE_FILE, CHECKOUT_FILE]), [
+      { root: WORKTREE, files: ['places/main/src/Cart.luau'] },
+    ]);
+    assert.deepEqual(verify.filesByRoot(CHECKOUT, [README]), []);
+  });
+
   test('finds definitions in the project root or in settings, and leaves remote ones alone', () => {
     const project = join(DIR, 'definitions-project');
     mkdirSync(join(project, '.vscode'), { recursive: true });
@@ -654,5 +684,27 @@ describe('verify-gate (hook)', () => {
         rmSync(join(REPO, name), { force: true });
       }
     }
+  });
+
+  test('checks a worktree\'s files in the worktree, with its own sourcemap', { skip: process.platform === 'win32' && 'fake tools are shell scripts' }, () => {
+    const bin = join(DIR, 'fake-bin-worktree');
+    mkdirSync(bin, { recursive: true });
+    const log = join(bin, 'luau-lsp.log');
+    const luauLsp = join(bin, 'luau-lsp');
+    writeFileSync(luauLsp, `#!/bin/sh\nprintf '%s\\n' "$PWD" >> "${log}"\necho "$(basename "$PWD")(1,8): TypeError: Unknown require"\nexit 1\n`);
+    chmodSync(luauLsp, 0o755);
+    for (const root of [CHECKOUT, WORKTREE]) {
+      writeFileSync(join(root, 'sourcemap.json'), '{}');
+      writeFileSync(join(root, 'globalTypes.d.luau'), '');
+    }
+    const edits = [CHECKOUT_FILE, WORKTREE_FILE].map((path) => call('Edit', editFile(path), 'The file has been updated successfully.'));
+    const output = stop(transcript(human('go'), ...edits), { cwd: CHECKOUT }, { path: bin });
+    assert.equal(output.decision, 'block');
+    assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n').sort(), [CHECKOUT, WORKTREE].sort());
+    assert.match(output.reason, /luau-lsp analyze \(in \.\):\ncheckout\(1,8\)/);
+    assert.match(output.reason, /luau-lsp analyze \(in \.claude\/worktrees\/day\):\nday\(1,8\)/);
+    // Every root lacks selene.toml, so that note shows once, without a folder.
+    assert.match(output.reason, /- selene\b[^\n]*skipped\.?\n/);
+    assert.doesNotMatch(output.reason, /selene[^\n]*\(in /);
   });
 });
