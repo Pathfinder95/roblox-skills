@@ -18,7 +18,7 @@ Suggests skills early. A prompt that mentions UI, performance, specs, Rojo, and 
 
 When Claude finishes a turn that edited Luau files (directly or through subagents), runs `luau-lsp analyze`, `selene`, and `stylua --check` on those files from the project root, and blocks the stop with the findings. It looks for the tools on PATH and in Rokit's bin (`~/.rokit/bin`). A check is skipped with a one-line note when its tool is missing or the project lacks what it needs to give true answers:
 
-- `luau-lsp analyze` needs Roblox type definitions (`globalTypes*.d.luau` in the project root or `types/`, or a local file under `luau-lsp.types.definitionFiles` in `.vscode/settings.json`) and a `sourcemap.json`.
+- `luau-lsp analyze` needs Roblox type definitions (`globalTypes*.d.luau` in the project root or `types/`, or a local file under `luau-lsp.types.definitionFiles` in `.vscode/settings.json`) and a `sourcemap.json`. In a repo with a project per place (`places/<name>/default.project.json`), it builds each place's sourcemap with `rojo sourcemap --absolute` into a temp folder instead, and checks each file against every place that mounts it, since a root `sourcemap.json` maps only one place.
 - `selene` needs a `selene.toml`.
 - `stylua` needs a `stylua.toml` or `.stylua.toml`.
 
@@ -26,4 +26,4 @@ It blocks once per prompt: the next stop goes through, so Claude can explain a f
 
 ## Tests
 
-`npm test` from the repo root runs `test/hooks.test.mjs`, which pipes hook JSON into each hook against transcripts and a small Rojo repo it writes to a temp folder. The test that runs fake tools end to end uses shell scripts, so it is skipped on Windows and runs in CI.
+`npm test` from the repo root runs `test/hooks.test.mjs` and `test/places.test.mjs`. The first pipes hook JSON into each hook against transcripts and a small Rojo repo it writes to a temp folder. The test that runs fake tools end to end uses shell scripts, so it is skipped on Windows and runs in CI. The second runs the verify gate's checks on a small multi-place repo with a fake `run`, so it runs everywhere.

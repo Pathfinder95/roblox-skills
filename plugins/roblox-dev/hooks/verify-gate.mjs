@@ -16,7 +16,8 @@ import { filesByRoot, findTool, runChecks } from './lib/verify.mjs';
 
 // Starts every block reason, so a later stop can see this gate already blocked once.
 const BLOCK_HEADING = 'Luau checks before this turn ends:';
-const TOOLS = ['luau-lsp', 'selene', 'stylua'];
+// Rojo builds each place's sourcemap in a repo with a project per place.
+const TOOLS = ['luau-lsp', 'selene', 'stylua', 'rojo'];
 
 function isDirectory(path) {
   try {

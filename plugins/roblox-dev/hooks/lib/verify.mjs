@@ -288,6 +288,78 @@ function capped(lines) {
   return shown;
 }
 
+// Imported here, below the others, so this change's lines stay apart from the nested-checkout
+// change's and each applies on its own.
+import { filesByPlace, placesOf, withPlaceSourcemaps } from './places.mjs';
+
+// One luau-lsp analyze run over targets against a sourcemap: the lines it reports in the targets,
+// and a note when it reported nothing yet did not succeed.
+function analyze({ root, setup, sourcemap, targets, luauLsp, run, label }) {
+  const args = ['analyze'];
+  for (const [name, path] of setup.definitionArgs) {
+    args.push(`--definitions:${name}=${path}`);
+  }
+  args.push(`--sourcemap=${sourcemap}`);
+  if (setup.settingsPath) {
+    args.push(`--settings=${setup.settingsPath}`);
+  }
+  const result = run(luauLsp, [...args, ...targets], root);
+  const all = matching(result.output, LUAU_LSP_FINDING).map((line) => withoutRoot(line, root));
+  // luau-lsp also reports errors in modules the targets require, such as installed packages;
+  // only the edited files are this turn's to fix.
+  const edited = new Set(targets.map(normalizedPath));
+  const lines = all.filter((line) => edited.has(normalizedPath(diagnosticPath(line))));
+  return { lines, note: all.length === 0 ? failureNote(label, result) : undefined };
+}
+
+// Why a `rojo sourcemap` run built nothing.
+function sourcemapFailure(name, result) {
+  const reason = result.errorCode ?? (firstLine(result.output) || `exit code ${result.status}`);
+  return `rojo sourcemap failed for place ${name} (${reason})`;
+}
+
+// luau-lsp over each place's files against that place's sourcemap, built fresh (see places.mjs).
+// A place whose build fails falls back to the root sourcemap.json, with a note. A line shared code
+// gives in more than one place shows once, under the first.
+function analyzeByPlace({ root, places, setup, targets, tools, run }) {
+  const findings = [];
+  const notes = [];
+  const groups = filesByPlace(root, places, targets);
+  const shown = new Set();
+  withPlaceSourcemaps({ root, names: groups.map((group) => group.name), rojo: tools.rojo, run }, (built) => {
+    for (const group of groups) {
+      const label = `luau-lsp analyze (place ${group.name})`;
+      const sourcemap = built.get(group.name);
+      if (!sourcemap.path && !setup.sourcemap) {
+        notes.push(`${label} skipped: ${sourcemapFailure(group.name, sourcemap.result)}, and there is no sourcemap.json.`);
+        continue;
+      }
+      if (!sourcemap.path) {
+        notes.push(`${sourcemapFailure(group.name, sourcemap.result)}, so ${label} used sourcemap.json, which may map another place.`);
+      }
+      const { lines, note } = analyze({
+        root,
+        setup,
+        sourcemap: sourcemap.path ?? setup.sourcemap,
+        targets: group.files,
+        luauLsp: tools['luau-lsp'],
+        run,
+        label,
+      });
+      const fresh = lines.filter((line) => !shown.has(line));
+      for (const line of fresh) {
+        shown.add(line);
+      }
+      if (fresh.length > 0) {
+        findings.push({ tool: label, lines: capped(fresh) });
+      } else if (note) {
+        notes.push(note);
+      }
+    }
+  });
+  return { findings, notes };
+}
+
 // The three checks over files (paths relative to root, from filesInRoot). `tools` maps a tool
 // name to its executable path (undefined when missing); `run` spawns one, as defaultRun does.
 export function runChecks({ root, files, tools, run = defaultRun }) {
@@ -308,6 +380,9 @@ export function runChecks({ root, files, tools, run = defaultRun }) {
     notes.push(missingTool('luau-lsp'));
   } else {
     const setup = luauLspSetup(root);
+    // With a project per place, each place's sourcemap is built for the run, given Rojo.
+    const places = placesOf(root);
+    const buildsSourcemaps = places.length > 0 && Boolean(tools.rojo);
     const missing = [];
     if (setup.definitions.size === 0) {
       missing.push(
@@ -315,7 +390,7 @@ export function runChecks({ root, files, tools, run = defaultRun }) {
         'or list a local file under luau-lsp.types.definitionFiles in .vscode/settings.json)',
       );
     }
-    if (!setup.sourcemap) {
+    if (!setup.sourcemap && !buildsSourcemaps) {
       missing.push(
         'sourcemap.json (run `rojo sourcemap default.project.json -o sourcemap.json`, or with a project per place, ' +
         '`rojo sourcemap places/<name>/default.project.json -o sourcemap.json --absolute`)',
@@ -323,28 +398,20 @@ export function runChecks({ root, files, tools, run = defaultRun }) {
     }
     if (missing.length > 0) {
       notes.push(`luau-lsp analyze skipped, since it would report Roblox globals as errors without ${missing.join(' and ')}.`);
+    } else if (buildsSourcemaps) {
+      const byPlace = analyzeByPlace({ root, places, setup, targets, tools, run });
+      findings.push(...byPlace.findings);
+      notes.push(...byPlace.notes);
     } else {
-      const args = ['analyze'];
-      for (const [name, path] of setup.definitionArgs) {
-        args.push(`--definitions:${name}=${path}`);
+      if (places.length > 1) {
+        notes.push(`rojo was not found on PATH or in ${rokitBin()}, so luau-lsp analyze used sourcemap.json, which maps one place.`);
       }
-      args.push(`--sourcemap=${setup.sourcemap}`);
-      if (setup.settingsPath) {
-        args.push(`--settings=${setup.settingsPath}`);
-      }
-      const result = run(tools['luau-lsp'], [...args, ...targets], root);
-      const all = matching(result.output, LUAU_LSP_FINDING).map((line) => withoutRoot(line, root));
-      // luau-lsp also reports errors in modules the targets require, such as installed packages;
-      // only the edited files are this turn's to fix.
-      const edited = new Set(targets.map(normalizedPath));
-      const lines = all.filter((line) => edited.has(normalizedPath(diagnosticPath(line))));
+      const label = 'luau-lsp analyze';
+      const { lines, note } = analyze({ root, setup, sourcemap: setup.sourcemap, targets, luauLsp: tools['luau-lsp'], run, label });
       if (lines.length > 0) {
-        findings.push({ tool: 'luau-lsp analyze', lines: capped(lines) });
-      } else if (all.length === 0) {
-        const note = failureNote('luau-lsp analyze', result);
-        if (note) {
-          notes.push(note);
-        }
+        findings.push({ tool: label, lines: capped(lines) });
+      } else if (note) {
+        notes.push(note);
       }
     }
   }
